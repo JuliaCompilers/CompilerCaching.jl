@@ -693,7 +693,7 @@ end
 
 # Run `f()` with an empty local inference cache, then restore the caller's
 # entries. The cache is either a `Vector{InferenceResult}` or, on newer Julia
-# versions, an `InferenceCache` with a separate index.
+# versions, an `InferenceCache` with separate indices.
 function with_fresh_inference_cache(f, interp::CC.AbstractInterpreter)
     cache = CC.get_inference_cache(interp)
     @static if isdefined(Core.Compiler, :InferenceCache)
@@ -701,11 +701,21 @@ function with_fresh_inference_cache(f, interp::CC.AbstractInterpreter)
             results, index = copy(cache.results), copy(cache.index)
             empty!(cache.results)
             empty!(cache.index)
+            @static if hasfield(Core.Compiler.InferenceCache, :nonconst_index) # JuliaLang/julia#65860
+                nonconst_index, constprop_index =
+                    copy(cache.nonconst_index), copy(cache.constprop_index)
+                empty!(cache.nonconst_index)
+                empty!(cache.constprop_index)
+            end
             try
                 return f()
             finally
                 copy!(cache.results, results)
                 copy!(cache.index, index)
+                @static if hasfield(Core.Compiler.InferenceCache, :nonconst_index)
+                    copy!(cache.nonconst_index, nonconst_index)
+                    copy!(cache.constprop_index, constprop_index)
+                end
             end
         end
     end
