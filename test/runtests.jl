@@ -114,6 +114,38 @@ end
     @test mi === expected
 end
 
+@testset "non-dispatch tuples" begin
+    # Looking up an abstract signature would add it to the dispatch cache, so that later
+    # calls run the wrong method. Use `invokelatest` to dispatch at run time.
+    g(::Integer) = 1
+    g(::Int) = 2
+    g(::Type) = 3
+    @test_throws ArgumentError method_instance(g, (Union{Int,Bool},))
+    @test Base.invokelatest(g, 1) == 2
+
+    method_table = @eval @MethodTable $(gensym(:method_table))
+    for tt in Any[(Integer,), (Type,), (DataType,), Tuple{Vararg{Int}},
+                  Tuple{Vector{T}} where T<:Integer], mt in (nothing, method_table)
+        @test_throws ArgumentError method_instance(g, tt; method_table=mt)
+    end
+
+    # `match_method_instance` does accept abstract types, if a single method matches
+    h(::Integer) = 1
+    @test match_method_instance(h, (Integer,)).def === only(methods(h))
+
+    # types as arguments are valid when spelled `Type{T}`
+    @test method_instance(g, (Type{Int},)).def === which(g, (Type{Int},))
+end
+
+@testset "`@nospecialize`" begin
+    # the result is a cache key, so it should not change when the call gets compiled
+    f(@nospecialize(x)) = 1
+    mi = method_instance(f, (Int8,))
+    @test mi.specTypes === Tuple{typeof(f), Any}
+    Base.invokelatest(f, Int8(1))
+    @test method_instance(f, (Int8,)) === mi
+end
+
 @testset "type-valued callees and arguments" begin
     # JuliaLang/julia#62001: closed type-valued callees and arguments dispatch on
     # Core.TypeEgal keys, so `Type{T}` spellings in `tt` need normalization.

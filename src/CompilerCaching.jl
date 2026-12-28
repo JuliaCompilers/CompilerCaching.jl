@@ -460,8 +460,8 @@ Look up a MethodInstance using method matching instead of cached dispatch lookup
 Pass either the full call signature `sig`, including the function self as its first
 parameter, or a known function value `f` and argument types `tt`.
 
-Unlike `method_instance`, this function accepts non-dispatch tuples (abstract
-argument types) without crashing. Use this for compile-time analysis where
+Unlike [`method_instance`](@ref), this function accepts non-dispatch tuples (abstract
+argument types). Use this for compile-time analysis where
 argument types may not be fully concrete.
 
 Returns `nothing` if no unique matching method is found.
@@ -546,35 +546,32 @@ end
 # methods, causing lookups to fail or return stale global entries, so don't use the cache.
 # Use jl_get_specialization1 instead, which uses jl_matching_methods (not cached dispatch)
 # and returns compileable signatures (with proper vararg widening).
-# The overlay lookup issue is fixed in 1.13.0-beta2, 1.12.5, and 1.11.9. On
-# 1.14+, `Base.method_instance` returns the dispatch-cache MI, and the compiler
-# normalizes that to a compilable MI later. Do the same here, since this API is
-# documented to return the compilation target.
-@static if (v"1.13.0-beta2" <= VERSION < v"1.14-" ||
+# The overlay lookup issue is fixed in 1.13.0-beta2, 1.12.5, and 1.11.9. On 1.14, the cache
+# is only used from DEV.2337 on, when JuliaLang/julia#61997 changed which specializations it
+# returns and added `jl_normalize_to_compilable_mi` to get the compilable one.
+#
+# `sig` must be a dispatch tuple: these lookups may add it to the dispatch cache, where an
+# abstract signature would shadow more specific methods, and assertion builds abort on it.
+@static if (VERSION >= v"1.14.0-DEV.2337" ||
+            v"1.13.0-beta2" <= VERSION < v"1.14-" ||
             v"1.12.5" <= VERSION < v"1.13-" ||
             v"1.11.9" <= VERSION < v"1.12-")
-    @inline function method_instance(@nospecialize(f), @nospecialize(tt);
-                                     world::UInt=Base.get_world_counter(),
-                                     method_table::Union{Core.MethodTable,Nothing}=nothing)
-        Base.method_instance(f, tt; world, method_table)
-    end
-elseif VERSION >= v"1.14.0-DEV.2337"
-    @inline function method_instance(@nospecialize(f), @nospecialize(tt);
-                                     world::UInt=Base.get_world_counter(),
-                                     method_table::Union{Core.MethodTable,Nothing}=nothing)
-        sig = signature_type(f, tt)
-        @assert isdispatchtuple(sig)
-        mi = Base.method_instance(sig; world, method_table)
+    # same as `Base.method_instance`, which only accepts a full signature on 1.13+
+    @inline function lookup_method_instance(@nospecialize(sig), world::UInt,
+                                            method_table::Union{Core.MethodTable,Nothing})
+        mi = ccall(:jl_method_lookup_by_tt, Any, (Any, Csize_t, Any),
+                   sig, world, method_table)
         mi === nothing && return nothing
-        return ccall(:jl_normalize_to_compilable_mi, Any, (Any,), mi)::Core.MethodInstance
+        @static if VERSION >= v"1.14-"
+            # the dispatch-cache MI is only normalized to a compilable one by the compiler
+            mi = ccall(:jl_normalize_to_compilable_mi, Any, (Any,), mi)
+        end
+        return mi::Core.MethodInstance
     end
 elseif VERSION >= v"1.13-"
     # 3-arg jl_get_specialization1, returns jl_nothing on failure
-    @inline function method_instance(@nospecialize(f), @nospecialize(tt);
-                                     world::UInt=Base.get_world_counter(),
-                                     method_table::Union{Core.MethodTable,Nothing}=nothing)
-        sig = signature_type(f, tt)
-        @assert isdispatchtuple(sig)
+    @inline function lookup_method_instance(@nospecialize(sig), world::UInt,
+                                            method_table::Union{Core.MethodTable,Nothing})
         if method_table === nothing
             mi = ccall(:jl_get_specialization1, Any, (Any, Csize_t, Cint),
                        sig, world, Cint(0))
@@ -585,11 +582,8 @@ elseif VERSION >= v"1.13-"
     end
 elseif VERSION >= v"1.12-"
     # 3-arg jl_get_specialization1, returns NULL on failure
-    @inline function method_instance(@nospecialize(f), @nospecialize(tt);
-                                     world::UInt=Base.get_world_counter(),
-                                     method_table::Union{Core.MethodTable,Nothing}=nothing)
-        sig = signature_type(f, tt)
-        @assert isdispatchtuple(sig)
+    @inline function lookup_method_instance(@nospecialize(sig), world::UInt,
+                                            method_table::Union{Core.MethodTable,Nothing})
         if method_table === nothing
             ptr = ccall(:jl_get_specialization1, Ptr{Cvoid}, (Any, Csize_t, Cint),
                         sig, world, Cint(0))
@@ -599,11 +593,8 @@ elseif VERSION >= v"1.12-"
         end
     end
 else # 1.11: 5-arg jl_get_specialization1 (extra min_valid/max_valid out-params), returns NULL
-    @inline function method_instance(@nospecialize(f), @nospecialize(tt);
-                                     world::UInt=Base.get_world_counter(),
-                                     method_table::Union{Core.MethodTable,Nothing}=nothing)
-        sig = signature_type(f, tt)
-        @assert isdispatchtuple(sig)
+    @inline function lookup_method_instance(@nospecialize(sig), world::UInt,
+                                            method_table::Union{Core.MethodTable,Nothing})
         if method_table === nothing
             min_valid = Ref{Csize_t}(1)
             max_valid = Ref{Csize_t}(typemax(Csize_t))
@@ -620,17 +611,33 @@ end
 """
     method_instance(f, tt; world, method_table) -> Union{MethodInstance, Nothing}
 
-Look up the compileable MethodInstance for function `f` with argument types `tt`.
+Look up the compileable MethodInstance for a call to function `f` with argument types `tt`,
+i.e., the one to compile and to use as a cache key. Its signature may be wider than `tt`,
+because of `@nospecialize` or the compiler's heuristics, e.g., for varargs.
 
-Uses `jl_get_specialization1` (or `Base.method_instance` on Julia ≥ 1.14) to return
-a compileable specialization with proper vararg widening.
-Requires `tt` to be a dispatch tuple (fully concrete argument types).
-Use [`match_method_instance`](@ref) for compile-time lookups where types
-may not be fully resolved.
+This differs from `Base.method_instance` on Julia 1.14 and later, which returns the instance
+that dispatch currently uses. That is often specialized for exactly `tt` until the call has
+been compiled. Even so, do not rely on always getting the same instance for the same types:
+for varargs in particular, the result can depend on which calls were dispatched before.
+
+The types in `tt` must be ones that the arguments of a call can have (see
+`isdispatchtuple`), or an `ArgumentError` is thrown. For an argument that is itself a type
+`T`, use `Type{T}`, not `DataType`. Use [`match_method_instance`](@ref) for abstract types.
 
 Returns `nothing` if no matching method is found.
 """
-method_instance
+@inline function method_instance(@nospecialize(f), @nospecialize(tt);
+                                 world::UInt=Base.get_world_counter(),
+                                 method_table::Union{Core.MethodTable,Nothing}=nothing)
+    sig = signature_type(f, tt)
+    isdispatchtuple(sig) || throw_not_dispatchtuple(sig)
+    return lookup_method_instance(sig, world, method_table)
+end
+
+@noinline throw_not_dispatchtuple(@nospecialize(sig)) =
+    throw(ArgumentError("`method_instance` requires a dispatch tuple, got `$sig`; use \
+                         `match_method_instance` for abstract types, and `Type{T}` for an \
+                         argument that is a type `T`"))
 
 
 #==============================================================================#
