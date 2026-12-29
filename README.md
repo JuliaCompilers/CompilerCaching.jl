@@ -343,5 +343,8 @@ fails, so does the build, with a message that tells where the program uses the a
   program was loaded, e.g., by an `atexit` hook.
 - **Artifacts are serialized**, so they can't contain pointers or other references to the
   session. Load the artifact at run time, and cache the result.
-- **Programs have to be packages.** Scripts that need artifacts are rejected, as the other
-  process wouldn't have the methods they define.
+- **Prefer packages over scripts.** The other process runs the top-level code of a script again.
+  That code can't depend on `ARGS` or `PROGRAM_FILE`, which are different there. Requests can't
+  refer to closures or anonymous functions that a script defines, as the two processes may number
+  them differently, which also rejects broadcasts of an anonymous function. This restriction is
+  provisional.

@@ -12,7 +12,8 @@ negate(x) = -x
 # only known to be used once JuliaC replaces `invokelatest`
 @noinline hidden_use() = TinyCompiler.run(negate, 1.0)
 
-function (@main)(args::Vector{String})
+# (`compiled` is the number of programs, as scripts that call this function can use others too)
+function (@main)(args::Vector{String}; compiled::Int=2)
     Base.libllvm_path() === nothing || return 1
 
     # uses of the same request share an artifact
@@ -24,7 +25,8 @@ function (@main)(args::Vector{String})
     contains(other.code, "neg_float") || return 4
 
     # both were compiled by the same process, and nothing was compiled by this one
-    minmax(program.number, other.number) == (1, 2) || return 5
+    program.number in 1:compiled && other.number in 1:compiled || return 5
+    program.number != other.number || return 5
     TinyCompiler.compiled[] == 0 || return 6
 
     println(Core.stdout, "Hello from a trimmed executable!")

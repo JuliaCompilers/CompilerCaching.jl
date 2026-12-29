@@ -68,8 +68,16 @@ end
         @test_throws string(nameof(last(fs))) finalize_program(fs...)
     end
 
-    # the other process doesn't have the methods of a script
-    @test_throws "not for a script" finalize_program(use_abs; mod=Main)
+    # types with generated names, wherever they are
+    f = x -> x
+    sandbox = Core.eval(Main, Expr(:module, true, gensym(:Sandbox), quote struct Named end end))
+    for T in (Base.invokelatest(getglobal, sandbox, :Named),
+              typeof(f), Vector{typeof(f)}, Val{f}, Val{(1, f)}, Union{Int,typeof(f)},
+              Type{typeof(f)}, Type{Vector{typeof(f)}},
+              Tuple{Vararg{typeof(f)}}, Vector{<:Ref{typeof(f)}}, Vector{<:typeof(f)})
+        use_numbered() = artifact(Request{T,Tuple{}}, Program)
+        @test_throws "can't request artifacts for closures" finalize_program(use_numbered)
+    end
 end
 
 pop!(LOAD_PATH)

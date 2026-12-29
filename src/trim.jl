@@ -5,7 +5,7 @@
 # code of the program is final, we know which placeholders it uses, and fill them.
 #
 # artifacts are computed by another process, as packages aren't fully initialized during the
-# build. it gets the program's methods by loading it too, which rules out scripts.
+# build. it gets the program's methods by loading it too.
 
 using Serialization: serialize, deserialize
 
@@ -67,6 +67,12 @@ has to mean the same there as in the program, so its result can't depend on chan
 makes to methods or global variables at run time, including from `__init__`, or on top-level
 code that isn't reproducible.
 
+If the program is a script, the other process includes it again, with other values of `ARGS` and
+`PROGRAM_FILE` (which don't belong to the program during the build either). Requests of a script
+can't contain closures or anonymous functions that it defines, as the two processes may number
+those differently. That also rejects broadcasts of an anonymous function. This restriction is
+provisional.
+
 The artifact is transferred to the program using the Serialization standard library, so it
 can't contain pointers, handles or other references to the session.
 
@@ -106,10 +112,12 @@ function __juliac_finalize__(code, ctx)
               "artifacts wouldn't see it. This program needs:\n\n",
               join(map(describe, collect(keys(requests))), "\n\n"))
 
-    ctx.mod === Main &&
-        error("artifacts can only be computed for programs that are a package, not for a ",
-              "script. This script needs:\n\n", join(map(describe, collect(keys(requests))), "\n\n"))
     for (R, placeholders) in requests
+        T = find_numbered_type(R)
+        T === nothing ||
+            error("a script can't request artifacts for closures, anonymous functions and other ",
+                  "types with generated names, like `$T`. Use a named function, or turn the ",
+                  "script into a package: ", describe(R))
         I = artifact_type(first(placeholders))
         isconcretetype(I) ||
             error("the type of an artifact should be concrete, not `$I`: ", describe(R))
@@ -179,17 +187,64 @@ function source_location(mi::Core.MethodInstance, src::Core.CodeInfo, pc::Int)
     return "`$mi`" * join("\n  at $(frame.file):$(frame.line)" for frame in frames)
 end
 
+# Whether a type is defined by a script, and it or a module it's in has a generated name
+function has_numbered_name(tn::Core.TypeName)
+    Base.moduleroot(tn.module) === Main || return false
+    # (the type of a regular function `f` is called `#f`)
+    is_numbered(name) = contains(chopprefix(string(name), "#"), '#')
+    is_numbered(tn.name) && return true
+    m = tn.module
+    while m !== Main
+        is_numbered(nameof(m)) && return true
+        m = parentmodule(m)
+    end
+    return false
+end
+
+# Find a type that was defined by a script and has a generated name, e.g., of an anonymous
+# function. These names contain a counter, which definitions that only one process evaluates also
+# increase, so in the other process they can refer to another type. Types of packages are fine
+# when both processes load the same package image, which we assume that they do.
+function find_numbered_type(@nospecialize(x))
+    if x isa DataType
+        has_numbered_name(x.name) && return x
+        return find_numbered_type(x.parameters)
+    elseif x isa Union{Core.SimpleVector,Tuple}
+        for y in x
+            T = find_numbered_type(y)
+            T === nothing || return T
+        end
+        return nothing
+    elseif x isa Union
+        return find_numbered_type((x.a, x.b))
+    elseif x isa UnionAll
+        return find_numbered_type((x.var, x.body))
+    elseif x isa TypeVar
+        return find_numbered_type((x.lb, x.ub))
+    elseif x isa Core.TypeofVararg
+        return isdefined(x, :T) ? find_numbered_type(x.T) : nothing
+    elseif x isa Type && x !== Union{} # `Type{T}`, which isn't a `DataType` since Julia 1.14
+        return find_numbered_type(x.T)
+    else # a value
+        return find_numbered_type(typeof(x))
+    end
+end
+
 # Compute artifacts in another process. Returns pairs of a request and its result, which is
 # `Some(artifact)` or an error message.
 function materialize_all(requests::Vector, ctx)
     # (`atexit` hooks, like the one that would clean this up, have already run)
     dir = abspath(mktempdir(; cleanup=false))
     input, output, log = joinpath(dir, "input"), joinpath(dir, "output"), joinpath(dir, "log")
-    # (don't define anything in `Main`, where it can conflict with the program)
+    load = ctx.mod === Main ? "Base.include(Main, $(repr(ctx.source)))" :
+                              "Base.require($(repr(Base.PkgId(ctx.mod))))"
+    # (don't define anything in `Main`, where it can conflict with the program, and exit before
+    # Julia runs the `@main` function of a script)
     package = repr(Base.PkgId(@__MODULE__))
     program = """
-        Base.require($(repr(Base.PkgId(ctx.mod))))
+        $load
         Base.require($package).materialize_worker($(repr(input)), $(repr(output)))
+        Base.exit()
         """
     try
         open(io -> serialize(io, requests), input, "w")
