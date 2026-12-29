@@ -1531,5 +1531,6 @@ include("utils.jl")
 include("precompile.jl")
 include("objcache.jl")
 include("objcache_lmdb.jl")
+include("trim.jl")
 
 end
