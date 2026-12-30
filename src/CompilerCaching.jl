@@ -730,9 +730,13 @@ function infer_source!(interp::CC.AbstractInterpreter, ci::Core.CodeInstance)
         return nothing
     elseif ci.owner !== CC.cache_owner(interp)
         ci.owner === nothing || return nothing
-        interp = CC.NativeInterpreter(CC.get_inference_world(interp))
+        return _infer_source!(CC.NativeInterpreter(CC.get_inference_world(interp)), ci, mi)
     end
+    return _infer_source!(interp, ci, mi)
+end
 
+function _infer_source!(interp::CC.AbstractInterpreter, ci::Core.CodeInstance,
+                        mi::Core.MethodInstance)
     @static if isdefined(Core.Compiler, :find_cached_ci) &&
                isdefined(Core.Compiler, :codegen_cache) &&
                isdefined(Core.Compiler, :SOURCE_MODE_GET_SOURCE)

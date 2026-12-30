@@ -1526,6 +1526,52 @@ end
     end
 end
 
+@testset "infer_source! avoids invalidations from other interpreters" begin
+    struct InvTestInterp <: Core.Compiler.AbstractInterpreter
+        world::UInt
+        inf_cache::InfCacheT
+    end
+    Core.Compiler.InferenceParams(::InvTestInterp) = Core.Compiler.InferenceParams()
+    Core.Compiler.OptimizationParams(::InvTestInterp) = Core.Compiler.OptimizationParams()
+    Core.Compiler.get_inference_world(interp::InvTestInterp) = interp.world
+    Core.Compiler.get_inference_cache(interp::InvTestInterp) = interp.inf_cache
+    Core.Compiler.cache_owner(::InvTestInterp) = :InvTestInterpOwner
+
+    struct OtherInvTestInterp <: Core.Compiler.AbstractInterpreter end
+
+    function has_valid_code(mi::Core.MethodInstance)
+        isdefined(mi, :cache) || return false
+        ci = mi.cache
+        while true
+            ci.max_world == typemax(UInt) && return true
+            isdefined(ci, :next) || return false
+            ci = ci.next
+        end
+    end
+
+    @test precompile(CompilerCaching.infer_source!, (InvTestInterp, Core.CodeInstance))
+    ct = only(Base.code_typed(CompilerCaching.infer_source!,
+                              (InvTestInterp, Core.CodeInstance)))[1]
+    @test !any(s -> s isa Expr && s.head === :new && s.args[1] === Core.Box, ct.code)
+
+    # On Julia 1.14+, InferenceState{I} is parameterized by the interpreter type,
+    # so hooks on an unrelated AbstractInterpreter must not invalidate `infer_source!`.
+    @static if Core.Compiler.InferenceState isa UnionAll
+        mi = only(Base.method_instances(CompilerCaching.infer_source!,
+                                        (InvTestInterp, Core.CodeInstance),
+                                        Base.get_world_counter()))
+        @test has_valid_code(mi)
+
+        @eval Core.Compiler.cache_owner(::OtherInvTestInterp) = :OtherInvTestInterpOwner
+        @eval Core.Compiler.get_inference_world(::OtherInvTestInterp) = Base.get_world_counter()
+        @eval Core.Compiler.OptimizationParams(::OtherInvTestInterp) = Core.Compiler.OptimizationParams()
+        @static if isdefined(Core.Compiler, :codegen_cache)
+            @eval Core.Compiler.codegen_cache(::OtherInvTestInterp) = nothing
+        end
+        @test has_valid_code(mi)
+    end
+end
+
 include("seeded.jl")
 include("utils.jl")
 include("precompile.jl")
