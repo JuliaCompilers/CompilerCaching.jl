@@ -1390,6 +1390,8 @@ function resolve_invoke_targets(interp::CC.AbstractInterpreter, src::Core.CodeIn
 end
 end
 
+include("trim.jl")
+
 end # @static if VERSION >= v"1.11"
 
 end # module CompilerCaching

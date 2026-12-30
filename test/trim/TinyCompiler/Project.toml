@@ -1,0 +1,9 @@
+name = "TinyCompiler"
+uuid = "2b0f4c5e-6d0a-4c39-9a53-0d6e1f7b8a24"
+version = "0.1.0"
+
+[deps]
+CompilerCaching = "9db33cc3-5358-4881-8759-fa4194144afd"
+
+[sources]
+CompilerCaching = {path = "../../.."}

@@ -87,3 +87,23 @@ jobs:
       - uses: julia-actions/julia-runtest@v1
         env:
           JULIA_NUM_THREADS: 4
+
+  # build trimmed programs that use artifacts, which requires JuliaC
+  trim:
+    name: Trimming - Julia ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['1.14-nightly', 'nightly']
+    steps:
+      - uses: actions/checkout@v6
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ matrix.version }}
+      - uses: julia-actions/cache@v2
+      - name: Install JuliaC
+        run: julia --project=test/trim/juliac -e 'using Pkg; Pkg.instantiate()'
+      - name: Build and run trimmed programs
+        run: julia --project=test/trim/juliac test/trim/juliac/build.jl

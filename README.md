@@ -297,3 +297,54 @@ consumers must honour this contract:
 
 Namespaces follow `"<PackageName>/<artifact-kind>"`. Lower-level access is available via
 `ObjCache.enabled`, `ObjCache.get`, `ObjCache.put!` and `ObjCache.keyhash`.
+
+
+## Trimmed programs
+
+A program built with `juliac --trim` doesn't include a compiler, so everything it needs from
+your compiler has to be computed during the build. With Julia 1.14+ and a version of JuliaC.jl
+that supports build hooks, CompilerCaching can do so. This interface is experimental, and
+consists of three functions:
+
+- `trimming()` is true in code that is compiled for a trimmed program. In regular sessions, this
+  is a constant `false` and the branch disappears.
+- `artifact(R, I)` returns the artifact of type `I` for the request `R`: a type that encodes
+  everything your compiler needs to know.
+- `materialize(R)` is implemented by your compiler, and computes that artifact.
+
+```julia
+using CompilerCaching: CompilerCaching, trimming, artifact
+
+struct KernelRequest{F,TT} end
+
+CompilerCaching.materialize(::Type{KernelRequest{F,TT}}) where {F,TT} =
+    compile_kernel(F, TT)::Vector{UInt8}
+
+function kernel(f::F, args...) where {F}
+    TT = typeof(args)
+    binary = if trimming()
+        artifact(KernelRequest{F,TT}, Vector{UInt8})
+    else
+        cached_compile(F, TT)
+    end
+    return load_kernel(binary)
+end
+```
+
+Once the code of the program is final, CompilerCaching looks for the requests it contains, and
+computes the artifact of each one in another process that has loaded the same program. If that
+fails, so does the build, with a message that tells where the program uses the artifact.
+
+- **The request determines the artifact.** Always use it with the same type `I`, which has to be
+  concrete. All uses of a request share one object, including any mutable state in it.
+- **Requests have to mean the same in both processes.** The result can't depend on methods or
+  global variables that are changed at run time, e.g. by `__init__`, or on top-level code that
+  isn't reproducible. The build fails if JuliaC reports that a definition was added after the
+  program was loaded, e.g., by an `atexit` hook.
+- **Artifacts are serialized**, so they can't contain pointers or other references to the
+  session. Load the artifact at run time, and cache the result.
+- **Prefer packages over scripts.** The other process runs the top-level code of a script again.
+  That code can't depend on `ARGS` or `PROGRAM_FILE`, which are different there. Requests can't
+  refer to closures or anonymous functions that a script defines, as the two processes may number
+  them differently, which also rejects broadcasts of an anonymous function. This restriction is
+  provisional.
